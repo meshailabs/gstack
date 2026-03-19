@@ -18,6 +18,7 @@ description: |
   - Debugging errors → suggest /investigate
   - Testing the app → suggest /qa
   - Code review before merge → suggest /review
+  - Security audit before merge → suggest /security-review
   - Visual design audit → suggest /design-review
   - Ready to deploy / create PR → suggest /ship
   - Post-ship doc updates → suggest /document-release

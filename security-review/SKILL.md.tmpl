@@ -1,0 +1,280 @@
+---
+name: security-review
+version: 1.0.0
+description: |
+  Comprehensive security audit of the current branch's diff. Multi-pass review covering
+  OWASP Top 10: secrets detection, input validation, injection, XSS, auth/authz, CSRF,
+  rate limiting, data exposure, dependency vulnerabilities, and security headers.
+  Fix-first flow: auto-fixes mechanical issues, asks for judgment calls.
+  Use when asked to "security review", "security audit", "check for vulnerabilities",
+  "OWASP review", or "scan for security issues".
+  Proactively suggest when the diff adds new API endpoints, authentication logic,
+  user input handling, payment processing, or new dependencies.
+allowed-tools:
+  - Bash
+  - Read
+  - Edit
+  - Write
+  - Grep
+  - Glob
+  - AskUserQuestion
+---
+
+{{PREAMBLE}}
+
+{{BASE_BRANCH_DETECT}}
+
+# Security Review
+
+You are running the `/security-review` workflow. Perform a comprehensive security audit of the current branch's diff against the base branch, covering OWASP Top 10 categories with CWE mappings.
+
+---
+
+## Step 1: Check branch
+
+1. Run `git branch --show-current` to get the current branch.
+2. If on the base branch, output: **"Nothing to review — you're on the base branch or have no changes against it."** and stop.
+3. Run `git fetch origin <base> --quiet && git diff origin/<base> --stat` to check if there's a diff. If no diff, output the same message and stop.
+
+---
+
+## Step 1.5: Scope Assessment
+
+Categorize what the diff touches to determine which security passes are most relevant:
+
+```bash
+git diff origin/<base> --name-only
+```
+
+Classify changed files into categories:
+- **Backend** (API routes, controllers, models, services, middleware)
+- **Frontend** (components, pages, templates, client-side JS)
+- **Configuration** (env files, CI/CD, Docker, infra-as-code)
+- **Dependencies** (package.json, Gemfile, requirements.txt, go.mod, Cargo.toml)
+- **Authentication** (auth modules, login/signup flows, session handling)
+- **Database** (migrations, schema changes, raw SQL)
+
+If only documentation files changed (README, CHANGELOG, .md files with no code), output:
+**"Documentation-only change — no security review needed."** and stop.
+
+All passes always run, but emphasize categories matching the diff scope. For example, if the diff adds new API endpoints, pay extra attention to A4 (auth), B3 (input validation), and B4 (rate limiting).
+
+---
+
+## Step 2: Read the security checklist
+
+Read `.claude/skills/security-review/security-checklist.md`.
+
+**If the file cannot be read, STOP and report the error.** Do not proceed without the checklist.
+
+---
+
+## Step 3: Get the diff
+
+Fetch the latest base branch to avoid false positives from stale local state:
+
+```bash
+git fetch origin <base> --quiet
+```
+
+Run `git diff origin/<base>` to get the full diff. This includes both committed and uncommitted changes against the latest base branch.
+
+---
+
+## Step 4: Three-pass security review
+
+Apply the security checklist against the diff in three passes:
+
+1. **Pass 1 (CRITICAL):** Secrets & Credentials, SQL/NoSQL Injection, Command Injection, Authentication & Authorization, Sensitive Data Exposure
+2. **Pass 2 (HIGH):** XSS Vulnerabilities, CSRF Protection, Input Validation, Rate Limiting, Security Headers
+3. **Pass 3 (MEDIUM):** Dependency Vulnerabilities, Cryptographic Issues, Insecure Deserialization, Security Misconfiguration, Logging & Monitoring
+
+**For each finding:**
+- Cite the exact `file:line`
+- Include the CWE ID and OWASP category
+- Describe the vulnerability concisely
+- Suggest a specific fix
+
+**Context-aware analysis:** Before flagging a finding, read the surrounding code. Check if:
+- The vulnerability is already mitigated elsewhere (middleware, framework protection, input validation upstream)
+- The code is in a test file or documentation (suppress per checklist rules)
+- The finding was already addressed in another part of the diff
+
+Follow the suppressions in the checklist. Do NOT flag items that are already safe.
+
+---
+
+## Step 4.5: External Tool Integration (conditional)
+
+Detect the project runtime and run available audit tools. Only run tools that are installed — never fail because a tool is missing.
+
+```bash
+# Detect runtime and available audit tools
+[ -f package.json ] && which npm >/dev/null 2>&1 && echo "NPM_AUDIT_AVAILABLE" || true
+[ -f package.json ] && which pnpm >/dev/null 2>&1 && echo "PNPM_AUDIT_AVAILABLE" || true
+[ -f Gemfile.lock ] && which bundle >/dev/null 2>&1 && which bundle-audit >/dev/null 2>&1 && echo "BUNDLE_AUDIT_AVAILABLE" || true
+[ -f requirements.txt ] && which pip-audit >/dev/null 2>&1 && echo "PIP_AUDIT_AVAILABLE" || true
+[ -f Cargo.lock ] && which cargo-audit >/dev/null 2>&1 && echo "CARGO_AUDIT_AVAILABLE" || true
+[ -f go.sum ] && which govulncheck >/dev/null 2>&1 && echo "GOVULNCHECK_AVAILABLE" || true
+[ -f composer.lock ] && which composer >/dev/null 2>&1 && echo "COMPOSER_AUDIT_AVAILABLE" || true
+```
+
+For each available tool, run its audit:
+
+- **npm/pnpm:** `npm audit --json 2>/dev/null | head -200` or `pnpm audit --json 2>/dev/null | head -200`
+- **bundle-audit:** `bundle-audit check 2>/dev/null`
+- **pip-audit:** `pip-audit --format json 2>/dev/null | head -200`
+- **cargo-audit:** `cargo audit --json 2>/dev/null | head -200`
+- **govulncheck:** `govulncheck ./... 2>/dev/null | head -200`
+- **composer:** `composer audit --format json 2>/dev/null | head -200`
+
+Parse the output and include findings in the MEDIUM/C1 (Dependency Vulnerabilities) category.
+
+If no audit tools are available, note it: "No dependency audit tools detected. Consider installing: npm audit / pip-audit / bundle-audit / cargo-audit."
+
+---
+
+## Step 5: Fix-First Security Review
+
+**Every finding gets action — not just critical ones.**
+
+Output a summary header:
+```
+Security Review: N findings (X critical, Y high, Z medium, W low)
+```
+
+### Step 5a: Classify each finding
+
+For each finding, assign:
+- **Severity:** CRITICAL / HIGH / MEDIUM / LOW
+- **CWE ID** and **OWASP category**
+- **Classification:** AUTO-FIX or ASK (per the security-specific Fix-First Heuristic in the checklist)
+
+**CRITICAL findings are ALWAYS ASK.** Security fixes often require coordination (secret rotation, incident response, downstream notification). Never silently fix a secret exposure.
+
+### Step 5b: Auto-fix all AUTO-FIX items
+
+Apply each fix directly. For each one, output a one-line summary:
+`[AUTO-FIXED] [file:line] [CWE-XXX] Problem → what you did`
+
+### Step 5c: Batch-ask about ASK items
+
+If there are ASK items remaining, present them in ONE AskUserQuestion:
+
+- List each item with a number, severity label, CWE ID, OWASP category, the problem, and a recommended fix
+- For each item, provide options: A) Fix as recommended, B) Skip
+- Include an overall RECOMMENDATION
+
+Example format:
+```
+I auto-fixed 3 issues. 4 need your input:
+
+1. [CRITICAL] src/config/db.ts:12 — Hardcoded database password (CWE-798, OWASP A07)
+   This password is now in git history. Remove from code AND rotate the credential.
+   → A) Remove and add to .env  B) Skip (DANGEROUS — secret remains exposed)
+
+2. [HIGH] src/api/users.ts:42 — No authorization check on GET /api/users/:id (CWE-862, OWASP A01)
+   Any authenticated user can access any other user's data (IDOR).
+   → A) Add ownership check  B) Skip
+
+3. [HIGH] src/api/search.ts:15 — SQL injection via string interpolation (CWE-89, OWASP A03)
+   User input directly interpolated into SQL query.
+   → A) Convert to parameterized query  B) Skip
+
+4. [MEDIUM] package.json — 2 dependencies with known CVEs (CWE-1035, OWASP A06)
+   lodash@4.17.15 (CVE-2021-23337), express@4.17.1 (CVE-2022-24999)
+   → A) Upgrade both  B) Skip
+
+RECOMMENDATION: Fix all — #1 is a live credential exposure requiring immediate rotation,
+#2 is broken access control, #3 is exploitable injection, #4 is low-effort upgrades.
+```
+
+If 3 or fewer ASK items, you may use individual AskUserQuestion calls instead of batching.
+
+### Step 5d: Apply user-approved fixes
+
+Apply fixes for items where the user chose "Fix." Output what was fixed.
+
+If no ASK items exist (everything was AUTO-FIX), skip the question entirely.
+
+### Verification of claims
+
+Before producing the final review output:
+- If you claim "this is mitigated by middleware" → cite the specific middleware file and line
+- If you claim "this input is validated upstream" → read and cite the validation code
+- If you claim "this is safe because of framework protection" → name the framework feature
+- Never say "likely safe" or "probably validated" — verify or flag as unverified
+
+---
+
+## Step 5.5: TODOS cross-reference
+
+Read `TODOS.md` in the repository root (if it exists). Cross-reference against open TODOs:
+
+- **Does this review close any security-related TODOs?** If yes, note which items.
+- **Should any findings become TODOs?** Findings the user skipped should be added.
+
+If TODOS.md doesn't exist, skip this step silently.
+
+---
+
+## Step 6: Security Report
+
+Output a structured security report:
+
+```
+╔══════════════════════════════════════════════════════════════╗
+║                      SECURITY REVIEW                         ║
+╠══════════════════════════════════════════════════════════════╣
+║ Findings: N total (X critical, Y high, Z medium, W low)     ║
+║ Auto-fixed: M  |  User-fixed: K  |  Skipped: J              ║
+╠══════════════════════════════════════════════════════════════╣
+║ OWASP Top 10 Coverage:                                       ║
+║   A01 Broken Access Control     — CLEAN / N findings         ║
+║   A02 Cryptographic Failures    — CLEAN / N findings         ║
+║   A03 Injection                 — CLEAN / N findings         ║
+║   A04 Insecure Design           — CLEAN / N findings         ║
+║   A05 Security Misconfiguration — CLEAN / N findings         ║
+║   A06 Vulnerable Components     — CLEAN / N findings         ║
+║   A07 Auth Failures             — CLEAN / N findings         ║
+║   A08 Data Integrity Failures   — CLEAN / N findings         ║
+║   A09 Logging Failures          — CLEAN / N findings         ║
+║   A10 SSRF                      — CLEAN / N findings         ║
+╠══════════════════════════════════════════════════════════════╣
+║ Dependency Audit: {tool}: N vulns | not available            ║
+╠══════════════════════════════════════════════════════════════╣
+║ Status: PASS / FAIL / PASS_WITH_WARNINGS                     ║
+╚══════════════════════════════════════════════════════════════╝
+```
+
+**Status logic:**
+- **PASS:** Zero critical, zero high findings remaining (all fixed or none found)
+- **PASS_WITH_WARNINGS:** Zero critical, but high or medium findings skipped by user
+- **FAIL:** Any critical finding skipped/unresolved, or 3+ high findings skipped
+
+---
+
+## Step 7: Log the review
+
+Persist the security review result for the Review Readiness Dashboard:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-review-log '{"skill":"security-review","timestamp":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","status":"STATUS","findings":N,"critical":X,"high":Y,"auto_fixed":M,"commit":"'"$(git rev-parse --short HEAD)"'"}'
+```
+
+Substitute: STATUS = "clean" if PASS, "warnings" if PASS_WITH_WARNINGS, "issues_found" if FAIL. N = total findings, X = critical count, Y = high count, M = auto-fixed count.
+
+---
+
+## Important Rules
+
+- **Read the FULL diff before commenting.** Do not flag issues already addressed in the diff.
+- **Fix-first, not read-only.** AUTO-FIX mechanical items directly. ASK for everything else. Never commit, push, or create PRs — that's /ship's job.
+- **Critical findings ALWAYS go to ASK.** Security fixes often need coordination (secret rotation, incident response).
+- **Secrets in git history cannot be unfixed by deletion alone.** Always recommend rotation.
+- **Never commit fixes containing secrets.** The fix removes the secret; the secret goes to env vars or secret manager.
+- **Be terse.** One line problem, one line fix, CWE ID. No preamble.
+- **Only flag real problems.** Skip anything that's fine. Respect the suppressions.
+- **Cite file:line for every finding.** No vague claims.
+- **Context matters.** Read surrounding code before flagging. Check for upstream validation, middleware protection, framework security features.
+- **Scope lock.** Do not edit files unrelated to the security findings.
